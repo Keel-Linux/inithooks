@@ -1,7 +1,7 @@
 #!/bin/bash -e
 
-fatal() { echo "fatal [$(basename $0)]: $@" 1>&2; exit 1; }
-info() { echo "info [$(basename $0)]: $@"; }
+fatal() { echo "fatal [$(basename $0)]: $*" 1>&2; exit 1; }
+info() { echo "info [$(basename $0)]: $*"; }
 
 usage() {
 cat<<EOF
@@ -12,7 +12,7 @@ exit 1
 }
 
 configure_alias() {
-    info $FUNCNAME $@
+    info "${FUNCNAME[0]}" "$@"
     user=$1
     email=$2
     cfg=/etc/aliases
@@ -23,7 +23,7 @@ configure_alias() {
 }
 
 configure_cronapt() {
-    info $FUNCNAME $@
+    info "${FUNCNAME[0]}" "$@"
     key=$1
     val=$2
     cfg="/etc/cron-apt/config"
@@ -33,7 +33,7 @@ configure_cronapt() {
 }
 
 send_enabled_notification() {
-    info $FUNCNAME $@
+    info "${FUNCNAME[0]}" "$@"
     recipient=$1
     subject="[$(hostname)] system alerts and notifications enabled"
     mail -s "$subject" $recipient <<EOF
