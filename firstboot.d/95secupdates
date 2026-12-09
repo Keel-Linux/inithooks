@@ -74,6 +74,21 @@ SEC_UPDATES_UPDATE_TIMEOUT=$(seconds SEC_UPDATES_UPDATE_TIMEOUT 120)
 # and what dpkg --configure -a gets afterwards: the boot is not held by
 # the repair either.
 SEC_UPDATES_KILL_AFTER="${SEC_UPDATES_KILL_AFTER:-30}"
+
+# The second step: Debian's point-release and trixie-updates fixes, from
+# debian.sources, after the security fixes. Debian ships some fixes in a
+# point release only (mariadb 1:11.8.9 was one), and the security source
+# never has them. The step has its own limits, read from the inithooks
+# conf too: all of debian.sources' indices are 8.6 MB, which took 132 s on
+# a 250 ms link with loss (2026-10-30). A step that is stopped or fails
+# undoes nothing of the security step: one line says so, and the daily
+# cron-apt action 7-debian-updates (package keel-debian-updates) installs
+# them instead.
+SEC_UPDATES_DEBIAN_SOURCES="${SEC_UPDATES_DEBIAN_SOURCES:-/etc/apt/sources.list.d/debian.sources}"
+SEC_UPDATES_DEBIAN_TIMEOUT="${SEC_UPDATES_DEBIAN_TIMEOUT:-600}"
+SEC_UPDATES_DEBIAN_UPDATE_TIMEOUT="${SEC_UPDATES_DEBIAN_UPDATE_TIMEOUT:-300}"
+SEC_UPDATES_DEBIAN_TIMEOUT=$(seconds SEC_UPDATES_DEBIAN_TIMEOUT 600)
+SEC_UPDATES_DEBIAN_UPDATE_TIMEOUT=$(seconds SEC_UPDATES_DEBIAN_UPDATE_TIMEOUT 300)
 SEC_UPDATES_REPAIR_TIMEOUT="${SEC_UPDATES_REPAIR_TIMEOUT:-300}"
 
 record() {
@@ -170,6 +185,59 @@ security_release_url() {
     echo "${uri%/}/dists/$suite/InRelease"
 }
 
+# debian_not_installed WHY: the point-release fixes were not installed, for
+# WHY. One line in the system log, the hook's log and the inithooks log;
+# the security fixes stay installed and the hook goes on.
+debian_not_installed() {
+    local msg="[95secupdates] point-release updates not installed: $1; the daily cron-apt action 7-debian-updates installs them"
+    journal -p warn "$msg"
+    echo "WARNING: $msg" >> "$LOGFILE"
+    { echo "WARN: $msg" >> "$INITHOOKS_LOGFILE"; } 2>/dev/null || true
+}
+
+# install_point_release: the second step, within its own limits. Returns
+# 0 always: what it could not install, cron-apt installs.
+install_point_release() {
+    if [[ ! -f "$SEC_UPDATES_DEBIAN_SOURCES" ]]; then
+        debian_not_installed "no Debian source at $SEC_UPDATES_DEBIAN_SOURCES"
+        return 0
+    fi
+    local deadline=$((SECONDS + SEC_UPDATES_DEBIAN_TIMEOUT))
+    local SEC_UPDATES_TIMEOUT=$SEC_UPDATES_DEBIAN_TIMEOUT
+    local limit=$SEC_UPDATES_DEBIAN_UPDATE_TIMEOUT status=0
+    if (( $(left) < limit )); then
+        limit=$(left)
+    fi
+    bounded "$limit" apt-get update \
+        -o Dir::Etc::sourceparts=/dev/null \
+        -o Dir::Etc::sourcelist="$SEC_UPDATES_DEBIAN_SOURCES" \
+        -o APT::Get::List-Cleanup=false || status=$?
+    if timed_out "$status"; then
+        debian_not_installed "apt-get update did not finish in $limit s"
+        return 0
+    elif [[ "$status" -ne 0 ]]; then
+        debian_not_installed "apt-get update failed (see $LOGFILE)"
+        return 0
+    fi
+    # upgrade, not dist-upgrade: new packages are allowed, no package is
+    # removed, held packages stay as they are
+    bounded "$(left)" apt-get upgrade -y \
+        -o APT::Get::Upgrade-Allow-New=true \
+        -o APT::Get::Show-Upgraded=true \
+        -o Dir::Etc::sourceparts=/dev/null \
+        -o Dir::Etc::sourcelist="$SEC_UPDATES_DEBIAN_SOURCES" \
+        -o DPkg::Options::=--force-confdef \
+        -o DPkg::Options::=--force-confold || status=$?
+    if timed_out "$status"; then
+        debian_not_installed "the upgrade did not finish in $SEC_UPDATES_DEBIAN_TIMEOUT s, stopped"
+        configure_dpkg
+    elif [[ "$status" -ne 0 ]]; then
+        debian_not_installed "the upgrade failed (exit $status, see $LOGFILE)"
+        configure_dpkg
+    fi
+    return 0
+}
+
 install_updates() {
     # if registered with hub, update with status
     if grep SERVERID= /var/lib/hubclient/server.conf -q -s; then
@@ -228,6 +296,8 @@ install_updates() {
         -o Dir::Etc::sourcelist="$SEC_UPDATES_SOURCES" \
         -o DPkg::Options::=--force-confdef \
         -o DPkg::Options::=--force-confold || stopped "the upgrade" $?
+
+    install_point_release
 
     NEWMD5=$(modules_and_boot | md5sum)
     if [[ "$NEWMD5" != "$OLDMD5" ]]; then

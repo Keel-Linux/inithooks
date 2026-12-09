@@ -26,8 +26,10 @@ setup() {
     # apt-get update exits UPDATE_STATUS; dist-upgrade prints a line and
     # exits UPGRADE_STATUS, so a failure has to cross the pipe into tee
     stub apt-get 'case "$*" in
+update*debian.sources*) exit "${DEBIAN_UPDATE_STATUS:-0}" ;;
 update*) exit "${UPDATE_STATUS:-0}" ;;
 *dist-upgrade*) echo "0 upgraded"; exit "${UPGRADE_STATUS:-0}" ;;
+upgrade*) echo "0 upgraded"; exit "${DEBIAN_UPGRADE_STATUS:-0}" ;;
 esac'
     # curl answers the reachability check: exit CURL_STATUS
     stub curl 'exit "${CURL_STATUS:-0}"'
@@ -63,12 +65,17 @@ exit "${LS_STATUS:-0}"'
     export SEC_UPDATES_SOURCES=$BATS_TEST_TMPDIR/security.sources
     printf 'Types: deb\nURIs: http://security.debian.org/debian-security\nSuites: trixie-security\nComponents: main\n' \
         > "$SEC_UPDATES_SOURCES"
+    export SEC_UPDATES_DEBIAN_SOURCES=$BATS_TEST_TMPDIR/debian.sources
+    printf 'Types: deb\nURIs: http://deb.debian.org/debian\nSuites: trixie trixie-updates\nComponents: main\n' \
+        > "$SEC_UPDATES_DEBIAN_SOURCES"
     # somebody can answer the console (lib/console.sh), unless a test
     # says otherwise
     export INITHOOKS_UNATTENDED=no
     export INITHOOKS_LOGFILE=$BATS_TEST_TMPDIR/inithooks.log
     unset SEC_UPDATES DPKG_AUDIT LS_CHANGES LS_STATUS ASK_STATUS \
         UPDATE_STATUS UPGRADE_STATUS CURL_STATUS \
+        DEBIAN_UPDATE_STATUS DEBIAN_UPGRADE_STATUS \
+        SEC_UPDATES_DEBIAN_TIMEOUT SEC_UPDATES_DEBIAN_UPDATE_TIMEOUT \
         SEC_UPDATES_TIMEOUT SEC_UPDATES_UPDATE_TIMEOUT
 }
 
@@ -215,9 +222,12 @@ apt_option() {
     run "$REPO/firstboot.d/95secupdates"
 
     [ "$status" -eq 0 ]
-    [ "$(apt_option Dir::Etc::sourcelist update)" = "$SEC_UPDATES_SOURCES" ]
-    [ "$(apt_option Dir::Etc::sourceparts update)" = /dev/null ]
-    [ "$(apt_option APT::Get::List-Cleanup update)" = false ]
+    # the first update is the security step's; the second, the
+    # point-release step's, reads debian.sources (tests at the end)
+    [ "$(apt_option Dir::Etc::sourcelist update | head -1)" = "$SEC_UPDATES_SOURCES" ]
+    [ "$(apt_option Dir::Etc::sourceparts update | head -1)" = /dev/null ]
+    [ "$(apt_option APT::Get::List-Cleanup update | head -1)" = false ]
+    [ "$(apt_option APT::Get::List-Cleanup update | sed -n 2p)" = false ]
 }
 
 @test "the default security source is security.sources, the file images ship" {
@@ -578,4 +588,145 @@ run_firstboot() {
     [ "$status" -eq 0 ]
     [ "$(cat "$BATS_TEST_TMPDIR/next")" = ran ]
     grep -qF '[95secupdates] successfully completed' "$INITHOOKS_LOGFILE"
+}
+
+# --- the second step: Debian's point-release fixes from debian.sources
+
+@test "after the security fixes, the point-release fixes come from debian.sources alone" {
+    echo "export SEC_UPDATES=FORCE" > "$INITHOOKS_CONF"
+
+    run "$REPO/firstboot.d/95secupdates"
+
+    [ "$status" -eq 0 ]
+    [ "$(cat "$SEC_UPDATES_RECORD")" = "force" ]
+    # the security upgrade first, then the point-release upgrade
+    run bash -c "grep -nE '^(dist-upgrade|upgrade)' '$STUBS/apt-get.calls' | cut -d' ' -f1"
+    [ "${lines[0]}" = "$(grep -n '^dist-upgrade' "$STUBS/apt-get.calls" | cut -d: -f1):dist-upgrade" ]
+    [[ "${lines[1]}" == *":upgrade" ]]
+    [ "$(apt_option Dir::Etc::sourcelist upgrade)" = "$SEC_UPDATES_DEBIAN_SOURCES" ]
+    [ "$(apt_option Dir::Etc::sourceparts upgrade)" = /dev/null ]
+    [ "$(apt_option APT::Get::Upgrade-Allow-New upgrade)" = true ]
+    # its own update reads debian.sources only
+    calls apt-get | grep -q "^update -o Dir::Etc::sourceparts=/dev/null -o Dir::Etc::sourcelist=$SEC_UPDATES_DEBIAN_SOURCES "
+}
+
+@test "the point-release step removes no package" {
+    echo "export SEC_UPDATES=FORCE" > "$INITHOOKS_CONF"
+
+    run "$REPO/firstboot.d/95secupdates"
+
+    [ "$status" -eq 0 ]
+    run bash -c "grep '^upgrade' '$STUBS/apt-get.calls' | grep -qE 'dist-upgrade|full-upgrade|remove|purge'"
+    [ "$status" -ne 0 ]
+    [ "$(calls apt-get | grep -c '^upgrade')" -eq 1 ]
+}
+
+@test "a failed point-release update leaves the security fixes and the record, and says so" {
+    echo "export SEC_UPDATES=FORCE" > "$INITHOOKS_CONF"
+    export DEBIAN_UPDATE_STATUS=100
+
+    run "$REPO/firstboot.d/95secupdates"
+
+    [ "$status" -eq 0 ]
+    [ "$(cat "$SEC_UPDATES_RECORD")" = "force" ]
+    [ "$(calls apt-get | grep -c '^upgrade')" -eq 0 ]
+    grep -q "point-release updates not installed: apt-get update failed" "$SEC_UPDATES_LOG"
+    grep -q "7-debian-updates installs them" "$INITHOOKS_LOGFILE"
+}
+
+@test "a failed point-release upgrade leaves dpkg configured and the hook goes on" {
+    echo "export SEC_UPDATES=FORCE" > "$INITHOOKS_CONF"
+    export DEBIAN_UPGRADE_STATUS=100 DPKG_AUDIT="half configured"
+
+    run "$REPO/firstboot.d/95secupdates"
+
+    [ "$status" -eq 0 ]
+    [ "$(cat "$SEC_UPDATES_RECORD")" = "force" ]
+    grep -q "point-release updates not installed: the upgrade failed (exit 100" "$SEC_UPDATES_LOG"
+    calls dpkg | grep -q -- "--configure -a"
+}
+
+@test "a point-release update that hangs is stopped at its own limit" {
+    echo "export SEC_UPDATES=FORCE" > "$INITHOOKS_CONF"
+    {
+        echo "export SEC_UPDATES_DEBIAN_UPDATE_TIMEOUT=1"
+        echo "export SEC_UPDATES_KILL_AFTER=1"
+    } >> "$INITHOOKS_CONF"
+    stub apt-get 'case "$*" in
+update*debian.sources*) exec '"$REAL_SLEEP"' 1000 ;;
+*dist-upgrade*) echo "0 upgraded" ;;
+esac'
+
+    run timeout 60 "$REPO/firstboot.d/95secupdates"
+
+    [ "$status" -eq 0 ]
+    [ "$(cat "$SEC_UPDATES_RECORD")" = "force" ]
+    grep -q "point-release updates not installed: apt-get update did not finish in 1 s" "$SEC_UPDATES_LOG"
+    [ "$(calls apt-get | grep -c '^upgrade')" -eq 0 ]
+}
+
+@test "with no debian.sources the point-release step is left out, said" {
+    echo "export SEC_UPDATES=FORCE" > "$INITHOOKS_CONF"
+    rm "$SEC_UPDATES_DEBIAN_SOURCES"
+
+    run "$REPO/firstboot.d/95secupdates"
+
+    [ "$status" -eq 0 ]
+    [ "$(cat "$SEC_UPDATES_RECORD")" = "force" ]
+    grep -q "point-release updates not installed: no Debian source at $SEC_UPDATES_DEBIAN_SOURCES" "$SEC_UPDATES_LOG"
+}
+
+@test "a SKIP leaves out the point-release step too" {
+    echo "export SEC_UPDATES=SKIP" > "$INITHOOKS_CONF"
+
+    run "$REPO/firstboot.d/95secupdates"
+
+    [ "$status" -eq 0 ]
+    [ -z "$(calls apt-get)" ]
+}
+
+@test "a security step that fails stops before the point-release step" {
+    echo "export SEC_UPDATES=FORCE" > "$INITHOOKS_CONF"
+    export UPGRADE_STATUS=100
+
+    run "$REPO/firstboot.d/95secupdates"
+
+    [ "$status" -eq 1 ]
+    [ "$(calls apt-get | grep -c '^upgrade')" -eq 0 ]
+}
+
+@test "a point-release upgrade that hangs is stopped at the step's own limit" {
+    echo "export SEC_UPDATES=FORCE" > "$INITHOOKS_CONF"
+    {
+        echo "export SEC_UPDATES_DEBIAN_TIMEOUT=2"
+        echo "export SEC_UPDATES_KILL_AFTER=1"
+    } >> "$INITHOOKS_CONF"
+    stub apt-get 'case "$*" in
+upgrade*) exec '"$REAL_SLEEP"' 1000 ;;
+*dist-upgrade*) echo "0 upgraded" ;;
+esac'
+
+    run timeout 60 "$REPO/firstboot.d/95secupdates"
+
+    [ "$status" -eq 0 ]
+    [ "$(cat "$SEC_UPDATES_RECORD")" = "force" ]
+    grep -q "point-release updates not installed: the upgrade did not finish in 2 s, stopped" "$SEC_UPDATES_LOG"
+}
+
+@test "the point-release update gets no more than what is left of the step's limit" {
+    echo "export SEC_UPDATES=FORCE" > "$INITHOOKS_CONF"
+    {
+        echo "export SEC_UPDATES_DEBIAN_TIMEOUT=1"
+        echo "export SEC_UPDATES_DEBIAN_UPDATE_TIMEOUT=300"
+        echo "export SEC_UPDATES_KILL_AFTER=1"
+    } >> "$INITHOOKS_CONF"
+    stub apt-get 'case "$*" in
+update*debian.sources*) exec '"$REAL_SLEEP"' 1000 ;;
+*dist-upgrade*) echo "0 upgraded" ;;
+esac'
+
+    run timeout 60 "$REPO/firstboot.d/95secupdates"
+
+    [ "$status" -eq 0 ]
+    grep -q "point-release updates not installed: apt-get update did not finish in 1 s" "$SEC_UPDATES_LOG"
 }
