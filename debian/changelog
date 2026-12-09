@@ -1,3 +1,18 @@
+inithooks (2.3.6+keel43) trixie; urgency=medium
+
+  * firstboot.d/95secupdates: after the security fixes, a second step
+    installs Debian's point-release and trixie-updates fixes from
+    debian.sources ("upgrade", new packages allowed, no removal). Debian
+    ships some fixes in a point release only (mariadb 1:11.8.9), and
+    security.sources never has them. The step has its own limits,
+    SEC_UPDATES_DEBIAN_TIMEOUT (600 s) and
+    SEC_UPDATES_DEBIAN_UPDATE_TIMEOUT (300 s). When it is stopped or
+    fails, the security fixes and the force record stay, one line says
+    so, and the daily cron-apt action 7-debian-updates
+    (keel-debian-updates) installs them.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Wed, 09 Dec 2026 16:45:00 +0000
+
 inithooks (2.3.6+keel42) trixie; urgency=medium
 
   * bin/restart-getty: an upgrade no longer leaves
