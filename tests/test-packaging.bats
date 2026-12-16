@@ -525,3 +525,20 @@ postrm_copy() {
     grep -q 'abort-upgrade' "$DEBIAN/postrm"
     tail -n 1 "$DEBIAN/postrm" | grep -qx 'exit 0'
 }
+
+# inithooks#77: in a container with no /dev/tty1 (Incus defaults) a
+# generator puts inithooks.service on /dev/console. systemd runs the
+# generators it finds in /usr/lib/systemd/system-generators; the unit file
+# itself keeps tty1, so a VM, an ISO install and a Proxmox container (they
+# have tty1) get no drop-in and run as before.
+@test "the package installs the console generator under /usr/lib/systemd/system-generators" {
+    grep -Eq '^bin/inithooks-console-generator[[:space:]]+/usr/lib/systemd/system-generators$' \
+        "$REPO/debian/inithooks.install"
+    [[ -x "$REPO/bin/inithooks-console-generator" ]]
+}
+
+@test "inithooks.service itself still runs on tty1" {
+    local unit=$REPO/debian/inithooks.service
+    grep -qx 'TTYPath=/dev/tty1' "$unit"
+    grep -qx 'StandardInput=tty' "$unit"
+}

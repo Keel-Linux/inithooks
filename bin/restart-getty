@@ -16,6 +16,13 @@
 # getty@tty1.service is skipped by its ConditionPathExists, and
 # container-getty@1.service is on /dev/pts/1 unless Proxmox pointed it at
 # lxc/tty1. agetty is then run on the wizard's tty in a transient unit.
+#
+# A container with no /dev/tty1 (Incus defaults) runs the wizard on
+# /dev/console (bin/inithooks-console-generator, inithooks#77). There the
+# getty is console-getty.service, which systemd's getty generator enables
+# in a container. A wizard tty that does not exist (no tty1 and no console:
+# the wizard ran with no terminal) gets no getty, and the script ends with
+# no failure: a failed unit makes the node degraded.
 
 # systemd honors syslog-style priority prefixes on stdout/stderr
 # supports journalctl log level filtering - and colors the messages
@@ -28,6 +35,7 @@ fatal() {
 
 GETTY_WANTS=${GETTY_WANTS:-/etc/systemd/system/getty.target.wants}
 GETTY1_SERVICES=(getty@tty1.service container-getty@1.service)
+CONSOLE=${INITHOOKS_CONSOLE:-/dev/console}
 
 # tty_path UNIT: the tty UNIT is attached to, links resolved
 tty_path() {
@@ -140,6 +148,18 @@ echo "inithooks.service is not running"
 wizard_tty=$(tty_path inithooks.service)
 echo "The first boot wizard ran on $wizard_tty"
 
+if [[ "$wizard_tty" == "$(readlink -f "$CONSOLE")" ]]; then
+    # console-getty.service is enabled under /run by systemd's getty
+    # generator, not in GETTY_WANTS, and it is always on /dev/console
+    getty1_service=console-getty.service
+    if start_unit "$getty1_service"; then
+        exit 0
+    fi
+    warn "$getty1_service did not start on $wizard_tty"
+    start_agetty "$wizard_tty"
+    exit 0
+fi
+
 getty1_service=$(enabled_getty1)
 if [[ -z "$getty1_service" ]]; then
     warn "No getty unit enabled for tty1 (tried ${GETTY1_SERVICES[*]})"
@@ -155,4 +175,8 @@ else
     fi
 fi
 
+if [[ ! -e "$wizard_tty" ]]; then
+    warn "$wizard_tty does not exist, no getty started"
+    exit 0
+fi
 start_agetty "$wizard_tty"
