@@ -463,3 +463,73 @@ inithooks_states() {
     [ "$status" -eq 0 ]
     grep -qx 'start getty@tty1.service' <<< "$(calls systemctl)"
 }
+
+# inithooks#77: an Incus container with the defaults has no /dev/tty1. The
+# generator (bin/inithooks-console-generator) puts inithooks.service on
+# /dev/console. The login prompt comes back on the console with
+# console-getty.service, which systemd's getty generator enables in a
+# container (under /run, not in getty.target.wants of /etc), and the
+# getty@tty1 link Debian leaves in /etc is not on that tty. Here the
+# console is a scratch file (INITHOOKS_CONSOLE).
+
+# incus: no tty1, the wizard ran on the console
+incus() {
+    export INITHOOKS_CONSOLE=$DEV/console
+    touch "$DEV/console"
+    tty_of inithooks.service "$INITHOOKS_CONSOLE"
+    enable getty@tty1.service getty@.service
+    tty_of getty@tty1.service "$DEV/tty1"
+}
+
+@test "Incus defaults: console-getty is started on the wizard's console" {
+    incus
+    tty_of console-getty.service "$INITHOOKS_CONSOLE"
+    startable console-getty.service
+
+    run "$SCRIPT"
+
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"The first boot wizard ran on $DEV/console"* ]]
+    grep -qx 'start console-getty.service' <<< "$(calls systemctl)"
+    run ! grep -qx 'start getty@tty1.service' <<< "$(calls systemctl)"
+    [ -z "$(calls systemd-run)" ]
+}
+
+@test "Incus defaults: a console-getty that does not start falls back to agetty on the console" {
+    incus
+    touch "$STATE/fail-start/console-getty.service"
+
+    run "$SCRIPT"
+
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"console-getty.service did not start"* ]]
+    run -0 calls systemd-run
+    [[ "$output" == *"--unit=inithooks-getty-console.service"* ]]
+    [[ "$output" == *"--property=TTYPath=$DEV/console"* ]]
+}
+
+@test "a wizard tty that does not exist: no getty, no failed unit" {
+    # no tty1 and no console: the generator ran inithooks with no terminal,
+    # and its TTYPath stays /dev/tty1, which does not exist
+    tty_of inithooks.service "$DEV/tty1"
+
+    run "$SCRIPT"
+
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"$DEV/tty1 does not exist, no getty started"* ]]
+    [ -z "$(calls systemd-run)" ]
+}
+
+@test "a wizard tty that does not exist: an enabled getty is tried first" {
+    # getty@tty1 is skipped by its condition (no /dev/tty0) and the script
+    # still ends with no failure
+    tty_of inithooks.service "$DEV/tty1"
+    enable getty@tty1.service getty@.service
+    tty_of getty@tty1.service "$DEV/tty1"
+
+    run "$SCRIPT"
+
+    [ "$status" -eq 0 ]
+    grep -qx 'start getty@tty1.service' <<< "$(calls systemctl)"
+    [ -z "$(calls systemd-run)" ]
+}

@@ -1,3 +1,19 @@
+inithooks (2.3.6+keel44) trixie; urgency=medium
+
+  * bin/inithooks-console-generator, a new systemd generator: in a
+    container with no /dev/tty1 (Incus with the defaults, lxc.tty.max = 0)
+    inithooks.service runs on /dev/console, and stops console-getty.service
+    while it runs. It failed at once there (208/STDIN): the first boot did
+    not run, a preseeded one included, and the node was degraded
+    (inithooks#77). With no console either, it runs with no terminal and
+    its output goes to /var/log/inithooks.log. A container with tty1
+    (Proxmox), a VM and an ISO install get no drop-in.
+  * bin/restart-getty: after a first boot on /dev/console it starts
+    console-getty.service, else agetty on the console. A wizard tty that
+    does not exist gets no getty and no failed unit.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Wed, 16 Dec 2026 16:00:00 +0000
+
 inithooks (2.3.6+keel43) trixie; urgency=medium
 
   * firstboot.d/95secupdates: after the security fixes, a second step

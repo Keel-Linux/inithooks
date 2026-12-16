@@ -1,0 +1,68 @@
+#!/bin/bash -e
+# systemd generator (systemd.generator(7)), installed in
+# /usr/lib/systemd/system-generators: in a container with no /dev/tty1,
+# inithooks.service runs on /dev/console (inithooks#77).
+#
+# usage: inithooks-console-generator NORMAL_DIR [EARLY_DIR LATE_DIR]
+#
+# inithooks.service has StandardInput=tty and TTYPath=/dev/tty1. An Incus
+# container with the defaults (lxc.tty.max = 0) has no /dev/tty1, only
+# /dev/console and /dev/tty: the unit failed at once (208/STDIN), the first
+# boot did not run, a preseeded one included, and the node was degraded.
+# There the drop-in below puts the unit on /dev/console, the tty of
+# `incus console`. As getty@tty1 for tty1, the console getty is stopped
+# while the first boot runs, and bin/restart-getty starts it again.
+#
+# A container with no console either gets the unit with no terminal: the
+# hooks find "there is no terminal" (lib/console.sh), a preseeded first
+# boot completes, and nothing is asked. What the hooks print goes to the
+# inithooks log (mode 0640), as on a console nobody can answer, not to the
+# journal.
+#
+# A container with /dev/tty1 (Proxmox, lxc.tty.max > 0), a VM and a
+# machine installed from the ISO get no drop-in: nothing changes for them.
+#
+# INITHOOKS_DEV (default /dev) is the device directory, for the tests.
+# systemd gives generators SYSTEMD_VIRTUALIZATION ("container:lxc",
+# "vm:kvm", "none"); with no value, systemd-detect-virt is asked.
+
+DEV=${INITHOOKS_DEV:-/dev}
+
+if [[ -z "${1:-}" ]]; then
+    echo "usage: $(basename "$0") NORMAL_DIR [EARLY_DIR LATE_DIR]" >&2
+    exit 2
+fi
+DROPIN_DIR=$1/inithooks.service.d
+
+in_container() {
+    case "${SYSTEMD_VIRTUALIZATION:-}" in
+        container:*) return 0 ;;
+        "") systemd-detect-virt --container --quiet ;;
+        *) return 1 ;;
+    esac
+}
+
+# /dev/tty1 is a link to lxc/tty1 in an LXC container with ttys: -e follows it
+[[ -e "$DEV/tty1" ]] && exit 0
+in_container || exit 0
+
+mkdir -p "$DROPIN_DIR"
+if [[ -e "$DEV/console" ]]; then
+    cat > "$DROPIN_DIR/50-inithooks-console.conf" <<'EOF'
+# inithooks-console-generator: no /dev/tty1 in this container (inithooks#77)
+[Unit]
+Conflicts=console-getty.service
+After=console-getty.service
+
+[Service]
+TTYPath=/dev/console
+EOF
+else
+    cat > "$DROPIN_DIR/50-inithooks-console.conf" <<'EOF'
+# inithooks-console-generator: no /dev/tty1 and no /dev/console in this
+# container (inithooks#77): the first boot runs with no terminal
+[Service]
+StandardInput=null
+StandardOutput=append:/var/log/inithooks.log
+EOF
+fi

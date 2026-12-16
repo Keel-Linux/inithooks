@@ -4,6 +4,18 @@ Measured on 2026-09-24 against upstream master (33c43b8), following the
 project decision 0003 (90 percent floor per repository, 95 percent for every
 file our changes touch).
 
+## Branch fix/77-no-tty1-console: first boot on /dev/console (2026-12-16)
+
+The new `bin/inithooks-console-generator` is at 100 percent (15 of 15
+lines; `tests/test-console-generator.bats`, 12 tests: Incus defaults,
+Proxmox tty1, a tty1 link, VM, bare metal, systemd-detect-virt, no
+console, a second run, bad arguments). `bin/restart-getty` is at 98.67
+(74 of 75; the line kcov does not count is the `done < <(...)` of the job
+read, as before): four new tests in `tests/test-restart-getty.bats`, and
+the tests that were there are not changed. `tests/test-packaging.bats`
+reads the install line of the generator and that `inithooks.service`
+itself keeps `TTYPath=/dev/tty1`. Total 99.67.
+
 ## Branch fix/68-fence-on-nftables: init fence on nftables (2026-11-26)
 
 `bin/turnkey-init-fence` is at 100 percent (33 of 33 lines) and
